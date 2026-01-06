@@ -1,0 +1,11 @@
+__pycache__
+*.pyc
+.venv
+node_modules
+.git
+.gitignore
+README.md
+task.md
+dist
+build
+.DS_Store

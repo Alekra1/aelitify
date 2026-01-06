@@ -157,7 +157,8 @@ def generate_particle_frames(
     source_path: str | Path,
     target_path: str | Path,
     num_frames: int = 60,
-    width: int = 800  # Default render width
+    width: int = 800,  # Default render width
+    keep_colors: bool = False
 ):
     """
     Generator yielding particle states for animation.
@@ -226,7 +227,10 @@ def generate_particle_frames(
         current_pos = start_pos + (delta_pos * eased_t)
         
         # Interpolate color
-        current_col = start_colors.astype(np.float32) + (delta_col * t)
+        if keep_colors:
+            current_col = start_colors
+        else:
+            current_col = start_colors.astype(np.float32) + (delta_col * t)
         
         # Add slight explosive noise in the middle
         # expansion = np.sin(t * np.pi) * 50  # 50px random expansion peak
