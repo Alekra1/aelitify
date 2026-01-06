@@ -4,7 +4,19 @@ import cv2
 import numpy as np
 import random
 from pathlib import Path
+import base64
 
+def _ensure_image(img_or_path: str | Path | np.ndarray) -> np.ndarray:
+    """Helper to ensure we have a numpy array image."""
+    if isinstance(img_or_path, (str, Path)):
+        img = cv2.imread(str(img_or_path))
+        if img is None:
+            raise ValueError(f"Could not load image from {img_or_path}")
+        return img
+    elif isinstance(img_or_path, np.ndarray):
+        return img_or_path
+    else:
+        raise ValueError(f"Unsupported image type: {type(img_or_path)}")
 
 def resize_crop_center(img: np.ndarray, target_size: tuple[int, int]) -> np.ndarray:
     """
@@ -41,7 +53,7 @@ def create_particle_system(
     source_img: np.ndarray,
     target_img: np.ndarray,
     num_particles: int = 15000
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Create particle system for morphing.
     
@@ -51,8 +63,7 @@ def create_particle_system(
         num_particles: Number of particles to simulate
         
     Returns:
-        tuple: (start_positions, target_positions, colors)
-        All are shape (N, 2) or (N, 3) numpy arrays
+        tuple: (start_positions, target_positions, start_colors, end_colors)
     """
     h, w = target_img.shape[:2]
     
@@ -72,76 +83,14 @@ def create_particle_system(
     colors = source_img[start_pos[:, 1], start_pos[:, 0]]
     
     # 2. Assign target positions
-    # Simple strategy: Map to same generic spatial area but with jitter
-    # For a true "morph" matching colors would be better, but computationally expensive
-    # Let's try a shuffled grid strategy for "reassembling" effect
-    
-    # We want the particles to form the target image at the end
-    # So we need to end up at positions that form the target image
-    # But we want to carry the SOURCE colors?
-    # Wait, morphing implies source transforms INTO target.
-    # Usually this means particles change color OR position.
-    # If we want "pixels moving", we usually mean moving to form the new shape.
-    # But if colors are different, we need to blend colors too.
-    
-    # Let's assign target positions based on a random shuffle of the target grid
-    # This creates a "reassembling" effect
-    target_pos = start_pos.copy()
-    
-    # But wait, to see the TARGET image at the end, the particles at target_pos
-    # must have the color of TARGET image at target_pos.
-    # If we keep source colors, we'll just see a rearranged source image.
-    
-    # Strategy: Particles carry BOTH source and target info
-    # Their position moves from start_pos -> end_pos (same spatial location ideally for recognition)
-    # BUT, to make it look like "movement", we can add a swirl or explosion effect.
-    # OR, we can map source pixels to target pixels based on color similarity (best for morphing)
-    
-    # SIMPLIFIED "UNSCRAMBLE" EFFECT:
-    # 1. Start with source image pixels at their correct positions
-    # 2. End with target image pixels at their correct positions
-    # 3. But we can't map 1:1 if images are different
-    
-    # CORRECT APPROACH for "Moving Pixels":
-    # 1. Particles start at grid positions (forming source image)
-    # 2. Particles end at grid positions (forming target image)
-    # 3. We randomly shuffle the mapping so particles fly across screen to their new spot
-    # 4. We blend the color of the particle from source->target during flight
-    
-    # Let's define target positions as the same grid points (to form the image)
-    # But we want the particle that STARTS at (0,0) to END at (random, random)
-    # No, that would scramble the image.
-    
-    # We want the particle that ENDS at (x,y) to have come from some random start (sx, sy).
-    # So:
-    # Target Config: Particles at grid `indices` with colors `target_img[indices]`
-    # Source Config: Those same particles started at `start_pos` with colors `source_img[start_pos]`
-    # 
-    # To minimize color shift (and make it look like the same pixel moved),
-    # we should try to match source particle to target particle by color.
-    # But that's O(N^2) or O(N log N). Too slow for python without optimization.
-    
-    # FAST APPROXIMATION:
+    # FAST APPROXIMATION for motion:
     # Just randomly map start indices to target indices.
-    # The particle will change color from SourcePixel to TargetPixel as it moves.
-    # Movement: Start(x1,y1) -> End(x2,y2).
-    # Color: SourceColor -> TargetColor.
-    # Visual: "Pixel flies to new position and changes color".
     
     target_indices = np.random.permutation(len(start_pos))
     target_pos = start_pos[target_indices]
     
-    # Wait, if we shuffle target_pos, then the particle starting at (0,0)
-    # might fly to (100, 100). That's good movement!
-    
     # Color handling:
-    # The particle at `start_pos[i]` has `source_color[i]`
-    # It moves to `target_pos[i]`.
     # At the end, it should have the color of the target image at `target_pos[i]`.
-    
-    # So for each particle `i`:
-    # Start: pos=start_pos[i], color=source_img[start_pos[i]]
-    # End:   pos=target_pos[i], color=target_img[target_pos[i]]
     
     target_colors = target_img[target_pos[:, 1], target_pos[:, 0]]
     
@@ -153,21 +102,18 @@ def ease_in_out_cubic(t):
     return 4 * t * t * t if t < 0.5 else 1 - pow(-2 * t + 2, 3) / 2
 
 
-def generate_particle_frames(
-    source_path: str | Path,
-    target_path: str | Path,
-    num_frames: int = 60,
-    width: int = 800,  # Default render width
+def prepare_morph_data(
+    source_input: str | Path | np.ndarray,
+    target_input: str | Path | np.ndarray,
+    num_particles: int = 50000,
+    width: int = 800,
     keep_colors: bool = False
-):
+) -> dict:
     """
-    Generator yielding particle states for animation.
-    Yields: (positions, colors) for each frame
+    Prepares the particle system data for stateless rendering.
     """
     # Load target first to get aspect ratio
-    target_img_raw = cv2.imread(str(target_path))
-    if target_img_raw is None:
-        raise ValueError(f"Could not load target {target_path}")
+    target_img_raw = _ensure_image(target_input)
     
     h_raw, w_raw = target_img_raw.shape[:2]
     aspect = h_raw / w_raw
@@ -181,29 +127,12 @@ def generate_particle_frames(
     target_img = resize_crop_center(target_img_raw, target_size)
     
     # Load source
-    source_img_raw = cv2.imread(str(source_path))
-    if source_img_raw is None:
-        raise ValueError(f"Could not load source {source_path}")
-        
+    source_img_raw = _ensure_image(source_input)
     source_img = resize_crop_center(source_img_raw, target_size)
     
     # Create system
-    # INCREASED PARTICLE COUNT for better detail
-    # Calculate count based on density (e.g. 1 particle per 4-9 pixels)
-    total_pixels = render_w * render_h
-    # Aim for overlapping coverage.
-    # If particle_size is dynamic, we need to know it.
-    
-    # Let's target 50,000 particles
-    num_particles = 50000 
     
     # Calculate optimal particle size to cover area
-    # Area = W * H
-    # Total Particle Area = N * size^2
-    # We want Total Particle Area >= 1.5 * Area (for overlap)
-    # size^2 = (1.5 * Area) / N
-    # size = sqrt(1.5 * Area / N)
-    
     area = render_w * render_h
     optimal_size = int(np.sqrt(2.0 * area / num_particles))
     optimal_size = max(2, optimal_size)  # Minimum size 2
@@ -216,9 +145,40 @@ def generate_particle_frames(
     delta_pos = target_pos - start_pos
     delta_col = end_colors.astype(np.float32) - start_colors.astype(np.float32)
     
-    for i in range(num_frames):
+    return {
+        "start_pos": start_pos,
+        "delta_pos": delta_pos,
+        "start_colors": start_colors,
+        "delta_col": delta_col,
+        "target_size": target_size,
+        "optimal_size": optimal_size,
+        "keep_colors": keep_colors,
+    }
+
+
+def render_frame_batch(
+    morph_data: dict,
+    frame_indices: list[int],
+    total_frames: int
+) -> list[str]:
+    """
+    Renders a batch of frames and returns them as base64 strings.
+    Designed to be picklable and run in a separate process.
+    """
+    
+    start_pos = morph_data["start_pos"]
+    delta_pos = morph_data["delta_pos"]
+    start_colors = morph_data["start_colors"]
+    delta_col = morph_data["delta_col"]
+    w, h = morph_data["target_size"]
+    particle_size = morph_data["optimal_size"]
+    keep_colors = morph_data["keep_colors"]
+    
+    results = []
+    
+    for i in frame_indices:
         # Progress 0.0 -> 1.0
-        t = i / (num_frames - 1)
+        t = i / (total_frames - 1)
         
         # Apply easing
         eased_t = ease_in_out_cubic(t)
@@ -231,10 +191,75 @@ def generate_particle_frames(
             current_col = start_colors
         else:
             current_col = start_colors.astype(np.float32) + (delta_col * t)
+            
+        # Quantize types for drawing
+        current_pos_int = current_pos.astype(np.int32)
+        current_col_uint8 = current_col.astype(np.uint8)
         
-        # Add slight explosive noise in the middle
-        # expansion = np.sin(t * np.pi) * 50  # 50px random expansion peak
-        # noise = np.random.uniform(-1, 1, current_pos.shape) * expansion
-        # current_pos += noise
+        # Render to canvas
+        canvas = np.zeros((h, w, 3), dtype=np.uint8)
+        canvas[:] = (25, 15, 15) # BG Color
         
+        # Draw particles
+        # This loop is still Python-bound, could be optimized with cython or specialized libs
+        # but running in parallel processes should already give N-times speedup.
+        for idx in range(len(current_pos_int)):
+            x, y = current_pos_int[idx]
+            if 0 <= x < w and 0 <= y < h:
+                # Color is BGR
+                color = current_col_uint8[idx].tolist()
+                cv2.rectangle(
+                    canvas, 
+                    (x, y), 
+                    (x+particle_size, y+particle_size), 
+                    color, 
+                    -1
+                )
+                
+        # Encode
+        _, buffer = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        b64_str = base64.b64encode(buffer).decode("utf-8")
+        results.append(f"data:image/jpeg;base64,{b64_str}")
+        
+    return results
+
+
+def generate_particle_frames(
+    source_path: str | Path | np.ndarray,
+    target_path: str | Path | np.ndarray,
+    num_frames: int = 60,
+    width: int = 800,  # Default render width
+    keep_colors: bool = False
+):
+    """
+    Generator yielding particle states or frame data.
+    Maintained for backward compatibility.
+    Yields: (positions, colors, target_size, optimal_size) for usage in GUI
+    """
+    
+    data = prepare_morph_data(
+        source_path, target_path, 
+        width=width, keep_colors=keep_colors,
+        # Default num_particles for local GUI might be lower or same
+        num_particles=50000 
+    )
+    
+    start_pos = data["start_pos"]
+    delta_pos = data["delta_pos"]
+    start_colors = data["start_colors"]
+    delta_col = data["delta_col"]
+    target_size = data["target_size"]
+    optimal_size = data["optimal_size"]
+    
+    for i in range(num_frames):
+        t = i / (num_frames - 1)
+        eased_t = ease_in_out_cubic(t)
+        
+        current_pos = start_pos + (delta_pos * eased_t)
+        
+        if keep_colors:
+            current_col = start_colors
+        else:
+            current_col = start_colors.astype(np.float32) + (delta_col * t)
+            
         yield current_pos.astype(np.int32), current_col.astype(np.uint8), target_size, optimal_size

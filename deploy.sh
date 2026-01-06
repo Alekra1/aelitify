@@ -107,11 +107,12 @@ az containerapp create \
     --resource-group $RESOURCE_GROUP \
     --environment $ENV_NAME \
     --image "$ACR_NAME.azurecr.io/$APP_NAME:latest" \
-    --cpu 2.0 \
-    --memory 4.0Gi \
+    --cpu 4.0 \
+    --memory 8.0Gi \
     --target-port 8080 \
     --ingress 'external' \
     --registry-server "$ACR_NAME.azurecr.io" \
+    --min-replicas 1 \
     --query properties.configuration.ingress.fqdn
 
 echo -e "${GREEN}Deployment Complete!${NC}"
