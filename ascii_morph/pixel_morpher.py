@@ -27,7 +27,6 @@ def resize_crop_center(img: np.ndarray, target_size: tuple[int, int]) -> np.ndar
     h, w = img.shape[:2]
     
     # Calculate scaling factor
-    # We want to cover the target area, so use max scale
     scale_w = target_w / w
     scale_h = target_h / h
     scale = max(scale_w, scale_h)
@@ -90,8 +89,6 @@ def create_particle_system(
     target_pos = start_pos[target_indices]
     
     # Color handling:
-    # At the end, it should have the color of the target image at `target_pos[i]`.
-    
     target_colors = target_img[target_pos[:, 1], target_pos[:, 0]]
     
     return start_pos, target_pos, colors, target_colors
@@ -163,7 +160,7 @@ def render_frame_batch(
 ) -> list[str]:
     """
     Renders a batch of frames and returns them as base64 strings.
-    Designed to be picklable and run in a separate process.
+    Vectorized for performance.
     """
     
     start_pos = morph_data["start_pos"]
@@ -173,6 +170,13 @@ def render_frame_batch(
     w, h = morph_data["target_size"]
     particle_size = morph_data["optimal_size"]
     keep_colors = morph_data["keep_colors"]
+    
+    # Precompute offsets for particle shape (vectorization)
+    # If particle_size is 3, offsets are (0,0), (0,1), (0,2), (1,0)...
+    offset_y, offset_x = np.mgrid[0:particle_size, 0:particle_size]
+    # Flatten offsets: shape (size*size, )
+    dy = offset_y.ravel()
+    dx = offset_x.ravel()
     
     results = []
     
@@ -192,30 +196,45 @@ def render_frame_batch(
         else:
             current_col = start_colors.astype(np.float32) + (delta_col * t)
             
-        # Quantize types for drawing
-        current_pos_int = current_pos.astype(np.int32)
-        current_col_uint8 = current_col.astype(np.uint8)
+        # Quantize types
+        current_pos_int = current_pos.astype(np.int32) # (N, 2)
+        current_col_uint8 = current_col.astype(np.uint8) # (N, 3)
         
         # Render to canvas
         canvas = np.zeros((h, w, 3), dtype=np.uint8)
         canvas[:] = (25, 15, 15) # BG Color
         
-        # Draw particles
-        # This loop is still Python-bound, could be optimized with cython or specialized libs
-        # but running in parallel processes should already give N-times speedup.
-        for idx in range(len(current_pos_int)):
-            x, y = current_pos_int[idx]
-            if 0 <= x < w and 0 <= y < h:
-                # Color is BGR
-                color = current_col_uint8[idx].tolist()
-                cv2.rectangle(
-                    canvas, 
-                    (x, y), 
-                    (x+particle_size, y+particle_size), 
-                    color, 
-                    -1
-                )
-                
+        # Vectorized Drawing
+        # We want to set canvas[y+dy, x+dx] = color
+        # Expand x,y positions by broadcast with offsets
+        
+        # Shape: (N, 1) + (1, S) -> (N, S) where S = size*size
+        all_x = current_pos_int[:, 0].reshape(-1, 1) + dx.reshape(1, -1)
+        all_y = current_pos_int[:, 1].reshape(-1, 1) + dy.reshape(1, -1)
+        
+        # Repeat colors: (N, 3) -> (N, S, 3) -> (N*S, 3)
+        # Or just advanced indexing
+        
+        # Flatten everything to a list of pixels
+        all_x_flat = all_x.ravel()
+        all_y_flat = all_y.ravel()
+        
+        # Colors need to be repeated for each sub-pixel of the particle
+        # Repeat each row S times
+        all_cols_flat = np.repeat(current_col_uint8, len(dx), axis=0) # (N*S, 3)
+        
+        # Filter valid bounds
+        valid_mask = (all_x_flat >= 0) & (all_x_flat < w) & (all_y_flat >= 0) & (all_y_flat < h)
+        
+        valid_x = all_x_flat[valid_mask]
+        valid_y = all_y_flat[valid_mask]
+        valid_cols = all_cols_flat[valid_mask]
+        
+        # Bulk assignment
+        # Note: If multiple particles overlap, the last one in the list wins (because valid_x/y respects order)
+        # This matches the behavior of the sequential loop.
+        canvas[valid_y, valid_x] = valid_cols
+        
         # Encode
         _, buffer = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         b64_str = base64.b64encode(buffer).decode("utf-8")
