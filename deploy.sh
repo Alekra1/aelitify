@@ -102,17 +102,37 @@ az containerapp env create \
 
 # Deploy to Container App
 echo -e "${GREEN}Deploying to Azure Container App...${NC}"
-az containerapp create \
-    --name $APP_NAME \
-    --resource-group $RESOURCE_GROUP \
-    --environment $ENV_NAME \
-    --image "$ACR_NAME.azurecr.io/$APP_NAME:latest" \
-    --cpu 4.0 \
-    --memory 8.0Gi \
-    --target-port 8080 \
-    --ingress 'external' \
-    --registry-server "$ACR_NAME.azurecr.io" \
-    --min-replicas 1 \
-    --query properties.configuration.ingress.fqdn
+
+# Check if app already exists
+if az containerapp show --name $APP_NAME --resource-group $RESOURCE_GROUP >/dev/null 2>&1; then
+    echo -e "${GREEN}Updating existing Container App...${NC}"
+    # Update existing app with new image
+    az containerapp update \
+        --name $APP_NAME \
+        --resource-group $RESOURCE_GROUP \
+        --image "$ACR_NAME.azurecr.io/$APP_NAME:latest" \
+        --cpu 4.0 \
+        --memory 8.0Gi \
+        --min-replicas 1 \
+        --max-replicas 1 \
+        --set-env-vars "OMP_NUM_THREADS=1" "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1" "NUMEXPR_NUM_THREADS=1" "CV_THREAD_COUNT=1" "RENDER_WIDTH=640" "NUM_PARTICLES=35000" "JPEG_QUALITY=80" "FRAME_BATCH=20" \
+        --query properties.configuration.ingress.fqdn
+else
+    echo -e "${GREEN}Creating new Container App...${NC}"
+    az containerapp create \
+        --name $APP_NAME \
+        --resource-group $RESOURCE_GROUP \
+        --environment $ENV_NAME \
+        --image "$ACR_NAME.azurecr.io/$APP_NAME:latest" \
+        --cpu 4.0 \
+        --memory 8.0Gi \
+        --target-port 8080 \
+        --ingress 'external' \
+        --registry-server "$ACR_NAME.azurecr.io" \
+        --min-replicas 1 \
+        --max-replicas 1 \
+        --env-vars "OMP_NUM_THREADS=1" "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1" "NUMEXPR_NUM_THREADS=1" "CV_THREAD_COUNT=1" "RENDER_WIDTH=640" "NUM_PARTICLES=35000" "JPEG_QUALITY=80" "FRAME_BATCH=20" \
+        --query properties.configuration.ingress.fqdn
+fi
 
 echo -e "${GREEN}Deployment Complete!${NC}"

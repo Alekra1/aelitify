@@ -5,6 +5,21 @@ import numpy as np
 import random
 from pathlib import Path
 import base64
+import os
+
+# Ensure threading is disabled for subprocess workers
+# (env vars set by parent, but reinforce on import in case of direct import)
+def _configure_threading():
+    """Configure NumPy/OpenCV to use single thread per process."""
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("MKL_NUM_THREADS", "1")
+    os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
+    os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+    # OpenCV threading
+    cv2.setNumThreads(1)
+
+_configure_threading()
 
 def _ensure_image(img_or_path: str | Path | np.ndarray) -> np.ndarray:
     """Helper to ensure we have a numpy array image."""
@@ -156,7 +171,9 @@ def prepare_morph_data(
 def render_frame_batch(
     morph_data: dict,
     frame_indices: list[int],
-    total_frames: int
+    total_frames: int,
+    *,
+    jpeg_quality: int = 80,
 ) -> list[str]:
     """
     Renders a batch of frames and returns them as base64 strings.
@@ -236,7 +253,12 @@ def render_frame_batch(
         canvas[valid_y, valid_x] = valid_cols
         
         # Encode
-        _, buffer = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        # Lower jpeg_quality speeds up encoding on constrained CPUs (e.g., Azure Consumption)
+        _, buffer = cv2.imencode(
+            ".jpg",
+            canvas,
+            [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)],
+        )
         b64_str = base64.b64encode(buffer).decode("utf-8")
         results.append(f"data:image/jpeg;base64,{b64_str}")
         

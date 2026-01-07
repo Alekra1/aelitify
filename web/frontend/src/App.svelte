@@ -162,5 +162,10 @@
         </div>
       </div>
     </div>
+
+    <!-- Version Footer -->
+    <footer class="mt-12 text-center text-gray-600 text-sm">
+      v1.4
+    </footer>
   </div>
 </main>

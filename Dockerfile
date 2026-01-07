@@ -40,5 +40,18 @@ COPY --from=frontend-builder /app/frontend/dist web/frontend/dist
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8080
 
+# CRITICAL: Disable NumPy/OpenCV internal threading for multiprocessing performance
+# This ensures each Python process uses 1 thread, allowing ProcessPoolExecutor to fully utilize all CPU cores
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV VECLIB_MAXIMUM_THREADS=1
+ENV NUMEXPR_NUM_THREADS=1
+ENV CV_THREAD_COUNT=1
+ENV RENDER_WIDTH=640
+ENV NUM_PARTICLES=35000
+ENV JPEG_QUALITY=80
+ENV FRAME_BATCH=20
+
 # Run using uv run to use the venv created by uv sync
 CMD ["uv", "run", "python", "web/backend/main.py"]
